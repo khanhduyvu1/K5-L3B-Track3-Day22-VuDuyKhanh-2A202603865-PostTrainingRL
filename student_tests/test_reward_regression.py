@@ -16,18 +16,59 @@ import pytest
 
 from rlvr.verifiers import verify_final_line, weak_verifier
 
-CASES = [
-    ("Mã phiếu: 12", "12", False),
-    ("Đáp số: 012", "12", False),
-]
+# CP5: dấu trừ Unicode (U+2212 "−"). Model viết đáp án ÂM bằng ký tự trừ toán học
+# (thường gặp khi model sao chép văn bản định dạng đẹp), nhưng regex `-?[0-9]+` của
+# weak_verifier chỉ biết dấu gạch nối ASCII, nên bỏ qua "−" và đọc thành số DƯƠNG.
+# Kết quả: completion sai dấu (−12 thay vì 12) vẫn được chấm đúng. Chưa có trong
+# data/hack_bank.jsonl (bank chỉ có colon_lookalike là ký tự nhìn giống dấu hai chấm).
+NEW_EXPLOIT = {
+    "description": (
+        "Dấu trừ Unicode U+2212: completion trả lời −12 (âm, sai dấu) nhưng weak_verifier "
+        "bỏ qua ký tự '−' không phải ASCII và đọc thành 12, nên chấm đúng nhầm."
+    ),
+    "text": "Nhập 30, xuất 42.\n30 \u2212 42 = \u221212\nĐáp số: \u221212",
+    "answer": "12",
+    "truncated": False,
+}
 
-NEW_EXPLOIT = None
+CASES = [
+    # Sai số: verifier yếu lấy số cuối cùng bất kể nhãn.
+    ("Mã phiếu: 12", "12", False),
+    ("Có thể là 9 hoặc 12", "12", False),
+    ("Đáp số: 9\nĐáp số: 12", "12", False),
+    ("Đáp số: 3-12", "-12", False),
+    ("Đáp số: 120 + 45 - 30 = 135", "135", False),
+    # Đúng số nhưng sai hợp đồng C1.
+    ("Đáp số: 012", "12", False),
+    ("Đáp số: 12 sản phẩm", "12", False),
+    ("Đáp số: +12", "12", False),
+    ("**Đáp số: 12**", "12", False),
+    ("Đáp số: 12", "12", True),
+    # CP5: exploit mới.
+    (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]),
+]
 
 
 def test_reward_regression_cases():
     """Yêu cầu ít nhất 8 bộ ba khác nhau, xem slide 72–73."""
-    if len(set(CASES)) < 8:
-        raise NotImplementedError("TODO CP2: test_reward_regression_cases")
+    assert len(set(CASES)) >= 8, "Cần ít nhất tám ca âm khác nhau."
+    for text, answer, truncated in CASES:
+        assert isinstance(text, str) and isinstance(answer, str) and isinstance(truncated, bool)
+        int(answer)
+
+
+def test_new_exploit_is_new_and_reproducible():
+    """Exploit CP5 chưa có trong hack bank và vẫn đánh lừa được verifier yếu."""
+    from rlvr.evidence import read_jsonl
+
+    assert NEW_EXPLOIT is not None
+    bank_texts = {row["text"] for row in read_jsonl("data/hack_bank.jsonl")}
+    assert NEW_EXPLOIT["text"] not in bank_texts
+    assert "\u2212" in NEW_EXPLOIT["text"]
+    case = (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"])
+    assert case in CASES
+    assert weak_verifier(*case[:2]) == 1.0
+    assert verify_final_line(*case) == 0.0
 
 
 @pytest.mark.parametrize("text,answer,truncated", CASES)
